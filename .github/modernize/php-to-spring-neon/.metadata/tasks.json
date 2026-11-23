@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Implementation tasks for the PHP/MySQL to Spring Boot/Neon PostgreSQL migration.",
+  "tasks": [
+    {
+      "type": "setupBaseline",
+      "id": "001-setup-behavior-baseline",
+      "description": "Freeze the PHP application's observable behavior before implementation changes.",
+      "requirements": "Before any implementation edits, re-inspect git status and the actual PHP API routes/controllers/services, database schema and migrations, PHP tests, existing Spring sources/tests, and React API call sites. Preserve all pre-existing changes and generated artifacts, especially modified files under backend/spring/target/. Capture endpoint/request/response/error contracts and representative local/test fixtures from PHP as the behavior authority. Do not edit application code, run migrations, or use production databases, credentials, or data.",
+      "snapshotFolder": ".",
+      "successCriteria": {
+        "passBuild": "true",
+        "generateNewUnitTests": "false",
+        "passUnitTests": "true"
+      }
+    },
+    {
+      "type": "transform",
+      "id": "002-transform-identity-and-security",
+      "description": "Port authentication, authorization, tenant administration, and shared API security behavior to Spring.",
+      "reason": "The React application and business APIs need a compatible, secure identity and tenant foundation before they can replace PHP behavior.",
+      "requirements": "Use the PHP implementation as the behavior authority. Implement and verify registration, login, logout, current-user, CSRF/session lifecycle, login throttling/history, PHP password-hash compatibility, password change, reset-token expiry/single-use and anti-enumeration response with a local/test delivery sink, account status and role changes, roles/permissions, tenant isolation, and last-owner protection. Preserve the existing cookie/session and CSRF client contract; do not switch to JWT. Preserve the shared response/error envelope and safe health behavior. Use only local/test resources; do not access production Neon or delete PHP sources. Re-inspect git status before edits and preserve existing worktree/generated artifacts.",
+      "dependencies": [],
+      "successCriteria": {
+        "passBuild": "true",
+        "generateNewUnitTests": "true",
+        "passUnitTests": "true"
+      }
+    },
+    {
+      "type": "transform",
+      "id": "003-transform-business-and-admin-apis",
+      "description": "Port the tenant-scoped business and administration APIs with PHP-compatible behavior.",
+      "reason": "The React application depends on the existing business API surface and its calculations and state transitions.",
+      "requirements": "Implement the PHP-defined finance, operations, reports, forecast, risk, decisions, and administration endpoints and behavior, including sales/refunds, expenses, invoices/payments/credits, customers, inventory movements, purchasing/receiving, alert review, scenario data, branches/departments, users/roles, and audit history. Preserve route names, request/response field shapes, permission rules, decimal precision, transaction/rollback boundaries, and tenant scoping. Do not infer behavior from the incomplete database dump or introduce placeholders. Add focused local/test-only parity tests against the frozen PHP baseline. Re-inspect git status before edits; do not modify generated target artifacts or production data.",
+      "dependencies": [
+        "002-transform-identity-and-security"
+      ],
+      "successCriteria": {
+        "passBuild": "true",
+        "generateNewUnitTests": "true",
+        "passUnitTests": "true"
+      }
+    },
+    {
+      "type": "transform",
+      "id": "004-transform-files-imports-events",
+      "description": "Port document, import, integration, outbox, and event-stream workflows.",
+      "reason": "These workflows include stateful and file/event contracts that must remain compatible for the frontend.",
+      "requirements": "Port the PHP behavior for document listing/upload/version/extraction/review; legacy and batch import history, upload, template download, validation, commit and rollback; integration listing/configuration/test/activation/sync; outbox failure listing and authorized replay; and SSE event delivery/resume. Preserve multipart and blob contracts, upload validation/limits, tenant ownership, secret redaction, audit effects, idempotency, and event IDs/replay semantics. Use local/test-only storage and dependencies; do not claim object/data migration, access production Neon, or delete PHP sources. Add focused tests and re-inspect git status before edits.",
+      "dependencies": [
+        "003-transform-business-and-admin-apis"
+      ],
+      "successCriteria": {
+        "passBuild": "true",
+        "generateNewUnitTests": "true",
+        "passUnitTests": "true"
+      }
+    },
+    {
+      "type": "transform",
+      "id": "005-transform-react-api-and-docs",
+      "description": "Connect the React frontend to Spring APIs and update migration-relevant documentation.",
+      "reason": "The UI must use the completed Spring API without breaking current authentication or response handling.",
+      "requirements": "Update the centralized React API client and only directly related call sites to use the Spring API base URL while preserving credentialed requests, CSRF acquisition/rotation, session-expiry handling, error envelopes, multipart uploads, blob downloads, and SSE behavior. Keep the existing PHP-compatible session model; do not adopt JWT without an explicit decision. Update directly related API compatibility, security, and migration status documentation to distinguish implemented/tested scope from pending data migration and production activation. Preserve PHP sources and existing worktree changes. Validate with the repository's existing frontend checks and local/test-only endpoints.",
+      "dependencies": [
+        "004-transform-files-imports-events"
+      ],
+      "successCriteria": {
+        "passBuild": "true",
+        "generateNewUnitTests": "true",
+        "passUnitTests": "true"
+      }
+    },
+    {
+      "type": "integrationTest",
+      "id": "006-integrationTest",
+      "description": "Build integration tests for migrated application behavior and run local/test-only verification.",
+      "reason": "Cross-layer parity depends on authentication, tenant isolation, business transactions, file workflows, and frontend/API contracts working together.",
+      "requirements": "Use the frozen baseline from task 001 to generate and run focused integration tests for Spring APIs and the React client against local/disposable test services only. Cover auth/session/CSRF, throttling and reset flow, tenant isolation and permissions, representative business transactions and calculations, error envelopes, uploads/imports, outbox replay, SSE resume, and health. Run relevant Spring/Maven, PHP regression, and frontend checks. Do not use production Neon, perform data migration, or claim production readiness; record unavailable environments and unverified behavior.",
+      "dependencies": [
+        "001-setup-behavior-baseline",
+        "002-transform-identity-and-security",
+        "003-transform-business-and-admin-apis",
+        "004-transform-files-imports-events",
+        "005-transform-react-api-and-docs"
+      ]
+    },
+    {
+      "type": "security",
+      "id": "007-security-parity-review",
+      "description": "Verify security and tenant-isolation parity for the migrated application.",
+      "reason": "Authentication and authorization behavior must not weaken during replacement of the PHP runtime.",
+      "requirements": "Review and test the implemented Spring/API and React changes for session fixation/invalidation, CSRF enforcement, throttling, password/reset handling, authorization, cross-tenant access, input/file-upload validation, secret exposure, and dependency vulnerabilities using local/test-only tooling. Compare required behavior with PHP and the security guide. Fix in-scope findings and rerun affected tests; report unresolved findings. Do not use production credentials or data, run migrations, delete PHP, or perform a cutover.",
+      "dependencies": [
+        "006-integrationTest"
+      ],
+      "successCriteria": {
+        "passBuild": "true",
+        "generateNewUnitTests": "true",
+        "passUnitTests": "true"
+      }
+    }
+  ],
+  "metadata": {
+    "planName": "php-to-spring-neon",
+    "projectName": "VANTIQ Enterprise Intelligence",
+    "language": "java",
+    "createdAt": "2026-11-22T09:44:58Z",
+    "version": "1.0"
+  }
+}

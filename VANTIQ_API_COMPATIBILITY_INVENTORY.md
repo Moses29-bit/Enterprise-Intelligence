@@ -162,6 +162,22 @@ The legacy router has 71 registered method/path pairs. The PHP application also 
 
 Health is the sole implemented Java route. Its response is `{success,data,error}` with `java_version` and database connectivity; the frontend health type was updated accordingly. No business or authentication endpoint has Java parity yet. The Java security chain currently rejects unauthenticated access to all non-public routes, so this is not a runnable replacement for the PHP API.
 
+## Execution Status (2026-11-22)
+
+The migration execution is partially implemented and remains non-production.
+
+- Implemented: health, session/CSRF authentication foundation, account status/role endpoints, tenant-scoped
+  finance summaries/sales/refunds/expenses, operations summaries/products/stock movements,
+  administration branch/department/role/overview/audit read surfaces, and outbox replay/failure/SSE surfaces.
+- Test-only: H2 MockMvc auth and tenant ledger parity tests pass locally.
+- Frontend: centralized cookie/CSRF API client remains in place; TypeScript test and production build pass.
+- Not implemented or not runtime-validated: invoice/credit/payment full workflows, suppliers/purchase
+  orders, reports/forecast/risk/decision full matrices, document multipart workflows, batch imports,
+  integration configuration/sync, complete SSE resume parity, and browser E2E.
+- Unavailable: production or live Neon access, Docker, Playwright, PHP CLI, approved remote test database,
+  and password-reset delivery sink. No production credentials or live data were used.
+- Production cutover, data migration, and PHP retirement remain explicitly pending.
+
 ## Compatibility decision
 
 Keep the current PHP API/frontend session workflow operational until the Java authentication and each business vertical slice has a tested compatibility contract. Do not deploy or route production traffic to the Spring foundation yet.

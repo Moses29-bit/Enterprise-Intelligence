@@ -71,7 +71,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> unexpected(Exception exception) {
         String referenceId = UUID.randomUUID().toString();
         log.error("Unhandled request failure referenceId={} exceptionType={}",
-                referenceId, exception.getClass().getName());
+                referenceId, exception.getClass().getName(), exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ApiResponse.error(
                 new ApiError("internal_error", "The service is temporarily unavailable.", null, referenceId)));
     }

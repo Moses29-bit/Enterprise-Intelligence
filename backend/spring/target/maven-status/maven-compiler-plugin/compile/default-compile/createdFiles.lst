@@ -1,4 +1,5 @@
 io\vantiq\security\LegacyPhpPasswordEncoder.class
+io\vantiq\api\TenantScopedApiController.class
 io\vantiq\migration\VantiqDataMigrator$Column.class
 io\vantiq\auth\AuthDtos$RegisterRequest.class
 io\vantiq\auth\Role.class
@@ -21,6 +22,7 @@ io\vantiq\config\SecurityConfig.class
 io\vantiq\auth\AuthDtos$AuthUser.class
 io\vantiq\auth\AuthDtos$LoginRequest.class
 io\vantiq\migration\VantiqDataMigrator$TableReport.class
+io\vantiq\api\EventOutboxController.class
 io\vantiq\common\HealthController.class
 io\vantiq\security\TenantAccessGuard.class
 io\vantiq\auth\AuthDtos$ChangePasswordRequest.class

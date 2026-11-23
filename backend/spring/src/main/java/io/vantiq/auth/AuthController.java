@@ -9,7 +9,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -52,10 +55,18 @@ public class AuthController {
 
     @PostMapping("/register")
     public ResponseEntity<ApiResponse<Map<String, Object>>> register(
-            @Valid @RequestBody AuthDtos.RegisterRequest request
+            @Valid @RequestBody AuthDtos.RegisterRequest request,
+            HttpServletRequest httpRequest
     ) {
-        AuthDtos.AuthUser user = authService.register(request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(Map.of("user", user)));
+        authService.register(request);
+        AuthDtos.AuthUser user = authService.login(
+                new AuthDtos.LoginRequest(request.email(), request.password()), httpRequest);
+        CsrfToken token = csrfTokenRepository.loadToken(httpRequest);
+        if (token == null) token = csrfTokenRepository.generateToken(httpRequest);
+        csrfTokenRepository.saveToken(token, httpRequest, null);
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(Map.of(
+                "user", user,
+                "csrfToken", token.getToken())));
     }
 
     @GetMapping("/me")
@@ -70,7 +81,7 @@ public class AuthController {
     }
 
     @PostMapping("/change-password")
-    public ResponseEntity<ApiResponse<Map<String, Boolean>>> changePassword(
+    public ResponseEntity<ApiResponse<Map<String, Object>>> changePassword(
             @Valid @RequestBody AuthDtos.ChangePasswordRequest request,
             HttpServletRequest httpRequest
     ) {
@@ -79,8 +90,13 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     HttpStatus.UNAUTHORIZED, "Authentication is required.");
         }
-        authService.changePassword(number.longValue(), request);
-        return ResponseEntity.ok(ApiResponse.ok(Map.of("changed", true)));
+        authService.changePassword(number.longValue(), request, httpRequest);
+        CsrfToken token = csrfTokenRepository.loadToken(httpRequest);
+        if (token == null) token = csrfTokenRepository.generateToken(httpRequest);
+        csrfTokenRepository.saveToken(token, httpRequest, null);
+        return ResponseEntity.ok(ApiResponse.ok(Map.of(
+                "changed", true,
+                "csrfToken", token.getToken())));
     }
 
     @PostMapping("/forgot-password")
@@ -89,14 +105,40 @@ public class AuthController {
     ) {
         authService.requestPasswordReset(request);
         return ResponseEntity.ok(ApiResponse.ok(Map.of(
-                "message", "If an active account exists for that email, password-reset instructions are queued.")));
+                "message", "If the account exists, password reset instructions have been sent.")));
     }
 
     @PostMapping("/reset-password")
-    public ResponseEntity<ApiResponse<Map<String, Boolean>>> resetPassword(
-            @Valid @RequestBody AuthDtos.ResetPasswordRequest request
+    public ResponseEntity<ApiResponse<Map<String, Object>>> resetPassword(
+            @Valid @RequestBody AuthDtos.ResetPasswordRequest request,
+            HttpServletRequest httpRequest
     ) {
         authService.resetPassword(request);
-        return ResponseEntity.ok(ApiResponse.ok(Map.of("reset", true)));
+        CsrfToken token = csrfTokenRepository.loadToken(httpRequest);
+        if (token == null) token = csrfTokenRepository.generateToken(httpRequest);
+        csrfTokenRepository.saveToken(token, httpRequest, null);
+        return ResponseEntity.ok(ApiResponse.ok(Map.of(
+                "reset", true,
+                "csrfToken", token.getToken())));
+    }
+
+    @PatchMapping("/accounts/{id}/status")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> updateAccountStatus(
+            @PathVariable("id") Long id,
+            @Valid @RequestBody AuthDtos.StatusRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(Map.of(
+                "account", authService.updateAccountStatus(id, request, httpRequest))));
+    }
+
+    @PutMapping("/accounts/{id}/roles")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> updateAccountRoles(
+            @PathVariable("id") Long id,
+            @Valid @RequestBody AuthDtos.RolesRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(Map.of(
+                "assignment", authService.updateAccountRoles(id, request, httpRequest))));
     }
 }

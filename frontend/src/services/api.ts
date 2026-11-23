@@ -88,10 +88,16 @@ declare module 'axios' {
   }
 }
 
+export const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, '')
+  || import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '')
+  || '/api';
+
+export function apiUrl(path: string): string {
+  return `${apiBaseUrl}/${path.replace(/^\/+/, '')}`;
+}
+
 const client = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, '')
-    || import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '')
-    || '/api',
+  baseURL: apiBaseUrl,
   timeout: 8000,
   withCredentials: true,
   headers: { Accept: 'application/json', 'Content-Type': 'application/json' },

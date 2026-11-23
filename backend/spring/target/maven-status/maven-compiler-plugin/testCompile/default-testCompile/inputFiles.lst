@@ -1,5 +1,7 @@
-C:\xampp\htdocs\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\HealthControllerTest.java
-C:\xampp\htdocs\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\migration\VantiqDataMigratorTest.java
-C:\xampp\htdocs\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\NeonJdbcIntegrationTest.java
-C:\xampp\htdocs\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\security\LegacyPhpPasswordEncoderTest.java
-C:\xampp\htdocs\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\security\TenantAccessGuardTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\AuthParityTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\HealthControllerTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\migration\VantiqDataMigratorTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\NeonJdbcIntegrationTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\security\LegacyPhpPasswordEncoderTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\security\TenantAccessGuardTest.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\test\java\io\vantiq\TenantApiParityTest.java

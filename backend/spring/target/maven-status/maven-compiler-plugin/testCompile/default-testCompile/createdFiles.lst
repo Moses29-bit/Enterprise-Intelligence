@@ -1,5 +1,7 @@
 io\vantiq\HealthControllerTest.class
 io\vantiq\security\LegacyPhpPasswordEncoderTest.class
 io\vantiq\migration\VantiqDataMigratorTest.class
-io\vantiq\security\TenantAccessGuardTest.class
 io\vantiq\NeonJdbcIntegrationTest.class
+io\vantiq\TenantApiParityTest.class
+io\vantiq\AuthParityTest.class
+io\vantiq\security\TenantAccessGuardTest.class

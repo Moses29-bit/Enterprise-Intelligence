@@ -5,6 +5,7 @@ import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   ApiError,
   authApi,
+  apiUrl,
   configureSessionExpiryHandler,
   getErrorMessage,
   healthApi,
@@ -227,8 +228,7 @@ export function AuthApp() {
       return undefined;
     }
 
-    const apiBase = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '') || '/api';
-    const streamUrl = `${apiBase.replace(/\/+$/, '')}/events/stream`;
+    const streamUrl = apiUrl('/events/stream');
     const source = new EventSource(streamUrl, { withCredentials: true });
     const seenEventIds = new Set<string>();
     setLiveConnectionStatus('reconnecting');

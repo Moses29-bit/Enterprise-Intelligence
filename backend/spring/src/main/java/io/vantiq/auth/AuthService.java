@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -81,6 +82,7 @@ public class AuthService {
         return publicUser(user);
     }
 
+    @Transactional
     public AuthDtos.AuthUser login(AuthDtos.LoginRequest request, HttpServletRequest httpRequest) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         enforceThrottle(email, httpRequest);
@@ -95,12 +97,26 @@ public class AuthService {
 
         if (!valid) {
             recordFailure(email, httpRequest);
+            jdbcTemplate.update(
+                    "INSERT INTO login_history(organisation_id, user_id, email, status, ip_hash, created_at) "
+                            + "VALUES (?, ?, ?, 'failed', ?, now())",
+                    organisation == null ? null : organisation.getId(),
+                    user == null ? null : user.getId(),
+                    email,
+                    hmacSha256(ipHashSecret, "login-ip|" + httpRequest.getRemoteAddr()));
             throw new BadCredentialsException("invalid_credentials");
         }
 
         clearThrottle(email, httpRequest);
         user.setLastLoginAt(OffsetDateTime.now());
         users.save(user);
+        jdbcTemplate.update(
+                "INSERT INTO login_history(organisation_id, user_id, email, status, ip_hash, created_at) "
+                        + "VALUES (?, ?, ?, 'success', ?, now())",
+                organisation == null ? null : organisation.getId(),
+                user.getId(),
+                email,
+                hmacSha256(ipHashSecret, "login-ip|" + httpRequest.getRemoteAddr()));
 
         HttpSession oldSession = httpRequest.getSession(false);
         if (oldSession != null) oldSession.invalidate();
@@ -121,9 +137,11 @@ public class AuthService {
         session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY, context);
         session.setAttribute("VANTIQ_USER_ID", user.getId());
         session.setAttribute("VANTIQ_ORGANISATION_ID", organisation == null ? null : organisation.getId());
+        session.setAttribute("VANTIQ_SESSION_VERSION", user.getSessionVersion());
         return publicUser;
     }
 
+    @Transactional(readOnly = true)
     public AuthDtos.AuthUser currentUser(HttpServletRequest request) {
         HttpSession session = request.getSession(false);
         if (session == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication is required.");
@@ -136,11 +154,15 @@ public class AuthService {
         if (!"active".equals(user.getStatus())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account is not active.");
         }
+        Object sessionVersion = session.getAttribute("VANTIQ_SESSION_VERSION");
+        if (!(sessionVersion instanceof Number storedVersion) || storedVersion.intValue() != user.getSessionVersion()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Session is no longer active.");
+        }
         return publicUser(user);
     }
 
     @Transactional
-    public void changePassword(Long userId, AuthDtos.ChangePasswordRequest request) {
+    public void changePassword(Long userId, AuthDtos.ChangePasswordRequest request, HttpServletRequest httpRequest) {
         User user = users.findById(userId).orElseThrow(
                 () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication is required."));
         if (!passwordEncoder.matches(request.current_password(), user.getPasswordHash())) {
@@ -150,6 +172,11 @@ public class AuthService {
         user.setSessionVersion(user.getSessionVersion() + 1);
         users.save(user);
         jdbcTemplate.update("DELETE FROM password_reset_tokens WHERE user_id=?", userId);
+        HttpSession session = httpRequest.getSession(false);
+        if (session != null) {
+            session.setAttribute("VANTIQ_SESSION_VERSION", user.getSessionVersion());
+            session.setAttribute("VANTIQ_USER_ID", user.getId());
+        }
     }
 
     @Transactional
@@ -195,6 +222,174 @@ public class AuthService {
         HttpSession session = request.getSession(false);
         if (session != null) session.invalidate();
         SecurityContextHolder.clearContext();
+    }
+
+    @Transactional
+    public Map<String, Object> updateAccountStatus(
+            Long targetUserId,
+            AuthDtos.StatusRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        Long actorUserId = sessionUserId(httpRequest);
+        Long actorOrganisationId = sessionOrganisationId(httpRequest);
+        requirePermission(actorUserId, "users.manage");
+
+        if (!List.of("active", "inactive", "suspended").contains(request.status())) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+        }
+        if (actorUserId.equals(targetUserId) && !"active".equals(request.status())) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "self_suspension_forbidden");
+        }
+
+        Map<String, Object> target = jdbcTemplate.queryForMap(
+                "SELECT id, organisation_id, status FROM users WHERE id=?",
+                targetUserId);
+        Long targetOrganisationId = target.get("organisation_id") == null
+                ? null : ((Number) target.get("organisation_id")).longValue();
+        if (actorOrganisationId == null || !actorOrganisationId.equals(targetOrganisationId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "account_not_found");
+        }
+
+        if (!"active".equals(request.status())) {
+            Integer ownerCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM user_roles ur "
+                            + "JOIN roles r ON r.id=ur.role_id "
+                            + "WHERE ur.user_id=? AND r.organisation_id=? AND r.name='Organisation Owner'",
+                    Integer.class, targetUserId, actorOrganisationId);
+            if (ownerCount != null && ownerCount > 0) {
+                Integer otherOwners = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(DISTINCT u.id) FROM users u "
+                                + "JOIN user_roles ur ON ur.user_id=u.id "
+                                + "JOIN roles r ON r.id=ur.role_id "
+                                + "WHERE u.organisation_id=? AND u.id<>? AND u.status='active' "
+                                + "AND r.organisation_id=? AND r.name='Organisation Owner'",
+                        Integer.class, actorOrganisationId, targetUserId, actorOrganisationId);
+                if (otherOwners == null || otherOwners == 0) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "last_owner_required");
+                }
+            }
+        }
+
+        int updated = jdbcTemplate.update(
+                "UPDATE users SET status=?, updated_at=now() WHERE id=? AND organisation_id=?",
+                request.status(), targetUserId, actorOrganisationId);
+        if (updated != 1) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "account_not_found");
+        }
+        return Map.of(
+                "id", targetUserId,
+                "status", request.status(),
+                "organisation_id", actorOrganisationId);
+    }
+
+    @Transactional
+    public Map<String, Object> updateAccountRoles(
+            Long targetUserId,
+            AuthDtos.RolesRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        Long actorUserId = sessionUserId(httpRequest);
+        Long actorOrganisationId = sessionOrganisationId(httpRequest);
+        requirePermission(actorUserId, "users.manage");
+        if (actorOrganisationId == null) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "tenant_required");
+        }
+        if (actorUserId.equals(targetUserId)) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "self_role_change_forbidden");
+        }
+        if (request.role_ids() == null || request.role_ids().size() > 10) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+        }
+
+        Map<String, Object> target = jdbcTemplate.queryForMap(
+                "SELECT id, organisation_id FROM users WHERE id=?",
+                targetUserId);
+        Long targetOrganisationId = target.get("organisation_id") == null
+                ? null : ((Number) target.get("organisation_id")).longValue();
+        if (!actorOrganisationId.equals(targetOrganisationId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "account_not_found");
+        }
+
+        for (Long roleId : request.role_ids()) {
+            if (roleId == null || roleId < 1) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+            }
+            Integer validRole = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM roles WHERE organisation_id=? AND id=?",
+                    Integer.class, actorOrganisationId, roleId);
+            if (validRole == null || validRole != 1) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+            }
+        }
+
+        Integer ownerRoleId = jdbcTemplate.query(
+                "SELECT id FROM roles WHERE organisation_id=? AND name='Organisation Owner'",
+                resultSet -> resultSet.next() ? resultSet.getInt(1) : null,
+                actorOrganisationId);
+        boolean requestsOwner = ownerRoleId != null && request.role_ids().contains(ownerRoleId.longValue());
+        if (ownerRoleId != null && !requestsOwner) {
+            Integer ownerCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(DISTINCT u.id) FROM users u "
+                            + "JOIN user_roles ur ON ur.user_id=u.id "
+                            + "JOIN roles r ON r.id=ur.role_id "
+                            + "WHERE u.organisation_id=? AND u.id<>? AND u.status='active' "
+                            + "AND r.organisation_id=? AND r.name='Organisation Owner'",
+                    Integer.class, actorOrganisationId, targetUserId, actorOrganisationId);
+            Integer targetIsOwner = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id=ur.role_id "
+                            + "WHERE ur.user_id=? AND r.id=?",
+                    Integer.class, targetUserId, ownerRoleId);
+            if ((ownerCount == null || ownerCount == 0) && targetIsOwner != null && targetIsOwner > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "last_owner_required");
+            }
+        }
+
+        jdbcTemplate.update("DELETE FROM user_roles WHERE user_id=? "
+                + "AND role_id IN (SELECT id FROM roles WHERE organisation_id=?)",
+                targetUserId, actorOrganisationId);
+        for (Long roleId : request.role_ids()) {
+            jdbcTemplate.update(
+                    "INSERT INTO user_roles(user_id, role_id, created_at) VALUES (?, ?, now()) "
+                            + "ON CONFLICT DO NOTHING",
+                    targetUserId, roleId);
+        }
+
+        List<String> roleNames = jdbcTemplate.queryForList(
+                "SELECT r.name FROM roles r JOIN user_roles ur ON ur.role_id=r.id "
+                        + "WHERE ur.user_id=? AND r.organisation_id=?",
+                String.class, targetUserId, actorOrganisationId);
+        return Map.of(
+                "user_id", targetUserId,
+                "roles", roleNames);
+    }
+
+    private Long sessionUserId(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (session == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication is required.");
+        Object value = session.getAttribute("VANTIQ_USER_ID");
+        if (!(value instanceof Number number)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication is required.");
+        }
+        return number.longValue();
+    }
+
+    private Long sessionOrganisationId(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        if (session == null) return null;
+        Object value = session.getAttribute("VANTIQ_ORGANISATION_ID");
+        return value instanceof Number number ? number.longValue() : null;
+    }
+
+    private void requirePermission(Long userId, String permission) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(DISTINCT p.id) FROM permissions p "
+                        + "JOIN role_permissions rp ON rp.permission_id=p.id "
+                        + "JOIN user_roles ur ON ur.role_id=rp.role_id "
+                        + "WHERE ur.user_id=? AND (p.code=? OR p.code='platform.users.manage')",
+                Integer.class, userId, permission);
+        if (count == null || count == 0) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "forbidden");
+        }
     }
 
     private AuthDtos.AuthUser publicUser(User user) {
@@ -278,15 +473,18 @@ public class AuthService {
                 "documents.read", "documents.upload", "integrations.manage",
                 "users.manage", "data.import")) {
             jdbcTemplate.update(
-                    "INSERT INTO permissions(code, description, created_at) "
-                            + "VALUES (?, ?, now()) "
-                            + "ON CONFLICT (code) DO UPDATE SET description=EXCLUDED.description",
+                    "MERGE INTO permissions AS target "
+                            + "USING (VALUES (?, ?)) AS source(code, description) "
+                            + "ON target.code=source.code "
+                            + "WHEN MATCHED THEN UPDATE SET description=source.description "
+                            + "WHEN NOT MATCHED THEN INSERT (code, description, created_at) "
+                            + "VALUES (source.code, source.description, now())",
                     code, "VANTIQ application permission");
             Long permissionId = jdbcTemplate.queryForObject(
                     "SELECT id FROM permissions WHERE code=?", Long.class, code);
             jdbcTemplate.update(
                     "INSERT INTO role_permissions(role_id, permission_id, created_at) "
-                            + "VALUES (?, ?, now()) ON CONFLICT DO NOTHING",
+                            + "VALUES (?, ?, now())",
                     roleId, permissionId);
         }
     }
