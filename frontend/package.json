@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:spring": "vite --mode spring",
     "build": "tsc -b && vite build",
+    "build:spring": "tsc -b && vite build --mode spring",
     "typecheck": "tsc -b --pretty false",
     "test": "npm run typecheck",
     "preview": "vite preview",

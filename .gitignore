@@ -1,5 +1,6 @@
 .env
 frontend/.env.local
+frontend/.env.spring.local
 frontend/node_modules/
 frontend/dist/
 vendor/
