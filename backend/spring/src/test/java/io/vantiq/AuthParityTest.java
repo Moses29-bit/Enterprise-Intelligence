@@ -145,4 +145,121 @@ class AuthParityTest {
                 .andExpect(header().string("Access-Control-Allow-Headers",
                         org.hamcrest.Matchers.containsStringIgnoringCase("x-csrf-token")));
     }
+
+    @Test
+    void rejectsDuplicateRegistrationAndPasswordPolicyMismatch() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"organisation_name\":\"Duplicate\",\"name\":\"Owner\",\"email\":\"owner@example.test\","
+                                + "\"password\":\"Password123!\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"organisation_name\":\"Short Password\",\"name\":\"Owner\",\"email\":\"short@example.test\","
+                                + "\"password\":\"short\"}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("validation_failed"));
+    }
+
+    @Test
+    void disabledAccountAndRevokedSessionCannotUseProtectedEndpoints() throws Exception {
+        var login = mockMvc.perform(post("/api/auth/login")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"email\":\"owner@example.test\",\"password\":\"Password123!\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        MockHttpSession session = (MockHttpSession) login.getRequest().getSession(false);
+
+        jdbcTemplate.update("UPDATE users SET status='inactive', session_version=session_version+1 WHERE id=1");
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .with(csrf())
+                        .session(session))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"email\":\"owner@example.test\",\"password\":\"Password123!\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("invalid_credentials"));
+    }
+
+    @Test
+    void resetPasswordIsExpiredAndOrganisationStatusIsEnforced() throws Exception {
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"token\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
+                                + "\"password\":\"NewPassword123!\"}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("reset_token_invalid"));
+
+        jdbcTemplate.update("UPDATE organisations SET status='suspended' WHERE id=1");
+        mockMvc.perform(post("/api/auth/login")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"email\":\"owner@example.test\",\"password\":\"Password123!\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("invalid_credentials"));
+    }
+
+    @Test
+    void unknownPasswordResetRemainsAntiEnumerating() throws Exception {
+        mockMvc.perform(post("/api/auth/forgot-password")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"email\":\"unknown@example.test\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.message")
+                        .value("If the account exists, password reset instructions have been sent."));
+    }
+
+    @Test
+    void organisationAndRoleAdministrationAreTenantScoped() throws Exception {
+        var login = mockMvc.perform(post("/api/auth/login")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"email\":\"owner@example.test\",\"password\":\"Password123!\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        MockHttpSession session = (MockHttpSession) login.getRequest().getSession(false);
+
+        mockMvc.perform(get("/api/admin/organisation").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.organisation.id").value(1));
+
+        mockMvc.perform(patch("/api/admin/organisation")
+                        .with(csrf())
+                        .session(session)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Renamed Tenant\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.organisation.name").value("Renamed Tenant"));
+
+        mockMvc.perform(get("/api/admin/permissions").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.permissions").isArray());
+
+        mockMvc.perform(post("/api/admin/roles")
+                        .with(csrf())
+                        .session(session)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Auditor\",\"description\":\"Read-only auditor\",\"permission_ids\":[100]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.role.name").value("Auditor"));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .with(csrf())
+                        .contentType("application/json")
+                        .content("{\"email\":\"other@example.test\",\"password\":\"Password123!\"}"))
+                .andExpect(status().isOk());
+    }
 }

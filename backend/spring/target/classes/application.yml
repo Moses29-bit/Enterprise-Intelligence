@@ -1,6 +1,14 @@
 spring:
   application:
     name: vantiq-backend
+  mail:
+    host: ${SMTP_HOST:}
+    port: ${SMTP_PORT:587}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${SMTP_AUTH:true}
+      mail.smtp.starttls.enable: ${SMTP_STARTTLS:true}
   profiles:
     default: dev
   datasource:
@@ -47,6 +55,9 @@ management:
 app:
   cors:
     allowed-origins: ${FRONTEND_ORIGIN:http://localhost:5173}
+  password-reset:
+    url: ${PASSWORD_RESET_URL:http://localhost:5173/reset-password}
+    from: ${PASSWORD_RESET_FROM:no-reply@vantiq.local}
 
 jwt:
   secret: ${JWT_SECRET:}

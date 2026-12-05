@@ -1,0 +1,94 @@
+batch_id: "phase1-auth-admin"
+completed_tasks:
+  - "002-transform-identity-and-security"
+  - "organization-administration-phase1"
+blocked_tasks: []
+files_changed:
+  "002-transform-identity-and-security":
+    - file: "backend/spring/src/main/java/io/vantiq/auth/AuthDtos.java"
+      change_type: "modified"
+      description: "Aligned password request validation and added organisation/role DTOs"
+    - file: "backend/spring/src/main/java/io/vantiq/auth/AuthService.java"
+      change_type: "modified"
+      description: "Added password policy, reset delivery lifecycle, session revocation and reset invalidation"
+    - file: "backend/spring/src/main/java/io/vantiq/security/SessionValidationFilter.java"
+      change_type: "created"
+      description: "Added protected-request account, session-version, organisation and timeout validation"
+    - file: "backend/spring/src/main/java/io/vantiq/auth/PasswordResetDelivery.java"
+      change_type: "created"
+      description: "Added password-reset delivery contract"
+    - file: "backend/spring/src/main/java/io/vantiq/auth/SmtpPasswordResetDelivery.java"
+      change_type: "created"
+      description: "Added SMTP-backed password-reset delivery"
+  "organization-administration-phase1":
+    - file: "backend/spring/src/main/java/io/vantiq/api/OrganisationAdminController.java"
+      change_type: "created"
+      description: "Added organisation settings and role/permission administration endpoints"
+    - file: "backend/spring/src/main/java/io/vantiq/api/TenantScopedApiController.java"
+      change_type: "modified"
+      description: "Added tenant-scoped branch and department updates"
+    - file: "frontend/src/services/api.ts"
+      change_type: "modified"
+      description: "Added compatible organisation, permission and role administration client methods"
+upstream_artifacts_consumed:
+  "002-transform-identity-and-security":
+    - artifact: "backend/src/Http/AuthController.php"
+      used_for: "Authentication request/response and password contracts"
+    - artifact: "backend/src/Service/AuthService.php"
+      used_for: "Login, throttling, reset, session and password behavior"
+    - artifact: "backend/src/Security/AuthMiddleware.php"
+      used_for: "Session-version, account-status and organisation-status checks"
+evidence_mapping:
+  "002-transform-identity-and-security":
+    - upstream: "backend/src/Service/AuthService.php#login"
+      output: "backend/spring/src/main/java/io/vantiq/auth/AuthService.java#login"
+      evidence: "AuthParityTest#loginCurrentUserForgotPasswordAndCrossTenantStatusParity"
+    - upstream: "backend/src/Service/AuthService.php#requestPasswordReset"
+      output: "backend/spring/src/main/java/io/vantiq/auth/AuthService.java#requestPasswordReset"
+      evidence: "AuthParityTest#unknownPasswordResetRemainsAntiEnumerating"
+source_references:
+  "002-transform-identity-and-security":
+    source_files:
+      - file: "backend/src/Service/AuthService.php"
+        methods_read: ["login", "register", "changePassword", "requestPasswordReset", "resetPassword", "logout"]
+      - file: "backend/src/Security/AuthMiddleware.php"
+        methods_read: ["requireUser"]
+    branches_preserved: 6
+    validations_preserved: 5
+    error_paths_preserved: 4
+    side_effects_preserved: 5
+    notes: "Preserved PHP session/CSRF envelope and 12-72 byte password policy."
+traceability:
+  - requirement: "PHASE1-AUTH"
+    plan_item: "002-transform-identity-and-security"
+    task: "002-transform-identity-and-security"
+    files:
+      - "backend/spring/src/main/java/io/vantiq/auth/AuthService.java"
+      - "backend/spring/src/main/java/io/vantiq/security/SessionValidationFilter.java"
+    status: "completed"
+  - requirement: "PHASE1-ADMIN"
+    plan_item: "002-transform-identity-and-security"
+    task: "organization-administration-phase1"
+    files:
+      - "backend/spring/src/main/java/io/vantiq/api/OrganisationAdminController.java"
+      - "backend/spring/src/main/java/io/vantiq/api/TenantScopedApiController.java"
+    status: "completed"
+protocol_violation: false
+errors: []
+warnings:
+  - "Real SMTP delivery was not executed because no approved mail sink/provider was supplied."
+  - "Browser E2E was not executed because no Playwright suite/environment was available."
+  - "Live Neon data was not modified or queried."
+test_results:
+  "002-transform-identity-and-security":
+    command: "mvn -B test"
+    passed: 15
+    failed: 0
+    skipped: 1
+    failures: []
+  "organization-administration-phase1":
+    command: "npm test && npm run build"
+    passed: 2
+    failed: 0
+    skipped: 0
+    failures: []

@@ -20,6 +20,8 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
+import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
+import io.vantiq.security.SessionValidationFilter;
 
 import java.util.Arrays;
 import java.util.List;
@@ -42,7 +44,8 @@ public class SecurityConfig {
             HttpSecurity http,
             CorsConfigurationSource corsConfigurationSource,
             ObjectMapper objectMapper,
-            CsrfTokenRepository csrfTokenRepository
+            CsrfTokenRepository csrfTokenRepository,
+            SessionValidationFilter sessionValidationFilter
     ) throws Exception {
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
@@ -59,7 +62,8 @@ public class SecurityConfig {
                         .authenticationEntryPoint((request, response, authException) ->
                                 writeSecurityError(response, objectMapper, HttpServletResponse.SC_UNAUTHORIZED,
                                         "unauthenticated", "Authentication is required."))
-                        .accessDeniedHandler(accessDeniedHandler(objectMapper)));
+                        .accessDeniedHandler(accessDeniedHandler(objectMapper)))
+                .addFilterAfter(sessionValidationFilter, BasicAuthenticationFilter.class);
         return http.build();
     }
 

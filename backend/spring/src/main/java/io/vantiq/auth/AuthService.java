@@ -36,23 +36,30 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JdbcTemplate jdbcTemplate;
     private final String ipHashSecret;
+    private final PasswordResetDelivery passwordResetDelivery;
+    private final String passwordResetUrl;
 
     public AuthService(
             OrganisationRepository organisations,
             UserRepository users,
             PasswordEncoder passwordEncoder,
             JdbcTemplate jdbcTemplate,
-            @Value("${app.security.ip-hash-secret:${JWT_SECRET:}}") String ipHashSecret
+            PasswordResetDelivery passwordResetDelivery,
+            @Value("${app.security.ip-hash-secret:${JWT_SECRET:}}") String ipHashSecret,
+            @Value("${app.password-reset.url:http://localhost:5173/reset-password}") String passwordResetUrl
     ) {
         this.organisations = organisations;
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
         this.ipHashSecret = ipHashSecret;
+        this.passwordResetDelivery = passwordResetDelivery;
+        this.passwordResetUrl = passwordResetUrl;
     }
 
     @Transactional
     public AuthDtos.AuthUser register(AuthDtos.RegisterRequest request) {
+        PasswordPolicy.validate(request.password(), "password");
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         if (users.findByEmail(email).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "email_unavailable");
@@ -84,6 +91,7 @@ public class AuthService {
 
     @Transactional
     public AuthDtos.AuthUser login(AuthDtos.LoginRequest request, HttpServletRequest httpRequest) {
+        PasswordPolicy.validateLoginPassword(request.password());
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         enforceThrottle(email, httpRequest);
 
@@ -138,6 +146,9 @@ public class AuthService {
         session.setAttribute("VANTIQ_USER_ID", user.getId());
         session.setAttribute("VANTIQ_ORGANISATION_ID", organisation == null ? null : organisation.getId());
         session.setAttribute("VANTIQ_SESSION_VERSION", user.getSessionVersion());
+        long now = OffsetDateTime.now().toEpochSecond();
+        session.setAttribute("VANTIQ_ISSUED_AT", now);
+        session.setAttribute("VANTIQ_LAST_ACTIVITY", now);
         return publicUser;
     }
 
@@ -154,6 +165,10 @@ public class AuthService {
         if (!"active".equals(user.getStatus())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Account is not active.");
         }
+        Organisation organisation = user.getOrganisation();
+        if (organisation != null && !"active".equals(organisation.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Organisation is not active.");
+        }
         Object sessionVersion = session.getAttribute("VANTIQ_SESSION_VERSION");
         if (!(sessionVersion instanceof Number storedVersion) || storedVersion.intValue() != user.getSessionVersion()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Session is no longer active.");
@@ -163,6 +178,8 @@ public class AuthService {
 
     @Transactional
     public void changePassword(Long userId, AuthDtos.ChangePasswordRequest request, HttpServletRequest httpRequest) {
+        PasswordPolicy.validate(request.new_password(), "new_password");
+        PasswordPolicy.validateLoginPassword(request.current_password());
         User user = users.findById(userId).orElseThrow(
                 () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication is required."));
         if (!passwordEncoder.matches(request.current_password(), user.getPasswordHash())) {
@@ -176,26 +193,48 @@ public class AuthService {
         if (session != null) {
             session.setAttribute("VANTIQ_SESSION_VERSION", user.getSessionVersion());
             session.setAttribute("VANTIQ_USER_ID", user.getId());
+            long now = OffsetDateTime.now().toEpochSecond();
+            session.setAttribute("VANTIQ_ISSUED_AT", now);
+            session.setAttribute("VANTIQ_LAST_ACTIVITY", now);
         }
     }
 
     @Transactional
     public void requestPasswordReset(AuthDtos.ForgotPasswordRequest request) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
-        users.findByEmail(email).ifPresent(user -> {
-            String token = UUID.randomUUID().toString().replace("-", "")
-                    + UUID.randomUUID().toString().replace("-", "");
-            String tokenHash = sha256(token);
+        var user = users.findByEmail(email).orElse(null);
+        if (user == null
+                || !"active".equals(user.getStatus())
+                || (user.getOrganisation() != null && !"active".equals(user.getOrganisation().getStatus()))) {
+            return;
+        }
+        if (!passwordResetDelivery.isConfigured()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Password reset delivery is not configured.");
+        }
+        String token = UUID.randomUUID().toString().replace("-", "")
+                + UUID.randomUUID().toString().replace("-", "");
+        String tokenHash = sha256(token);
+        jdbcTemplate.update("DELETE FROM password_reset_tokens WHERE user_id=?", user.getId());
+        jdbcTemplate.update(
+                "INSERT INTO password_reset_tokens(user_id, token_hash, expires_at, created_at) "
+                        + "VALUES (?, ?, now() + interval '30 minutes', now())",
+                user.getId(), tokenHash);
+        String separator = passwordResetUrl.contains("?") ? "&" : "?";
+        try {
+            passwordResetDelivery.send(email, passwordResetUrl + separator + "token=" + token);
+        } catch (RuntimeException exception) {
             jdbcTemplate.update("DELETE FROM password_reset_tokens WHERE user_id=?", user.getId());
-            jdbcTemplate.update(
-                    "INSERT INTO password_reset_tokens(user_id, token_hash, expires_at, created_at) "
-                            + "VALUES (?, ?, now() + interval '30 minutes', now())",
-                    user.getId(), tokenHash);
-        });
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Password reset delivery is temporarily unavailable.");
+        }
     }
 
     @Transactional
-    public void resetPassword(AuthDtos.ResetPasswordRequest request) {
+    public void resetPassword(AuthDtos.ResetPasswordRequest request, HttpServletRequest httpRequest) {
+        PasswordPolicy.validate(request.password(), "password");
         if (!request.token().matches("[a-fA-F0-9]{64}")) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "reset_token_invalid");
         }
@@ -209,6 +248,10 @@ public class AuthService {
         }
         User user = users.findById(userId).orElseThrow(
                 () -> new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "reset_token_invalid"));
+        if (!"active".equals(user.getStatus())
+                || (user.getOrganisation() != null && !"active".equals(user.getOrganisation().getStatus()))) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "reset_token_invalid");
+        }
         user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setSessionVersion(user.getSessionVersion() + 1);
         users.save(user);
@@ -216,10 +259,30 @@ public class AuthService {
                 "UPDATE password_reset_tokens SET used_at=now() "
                         + "WHERE user_id=? AND used_at IS NULL",
                 userId);
+        HttpSession session = httpRequest.getSession(false);
+        if (session != null) session.invalidate();
     }
 
     public void logout(HttpServletRequest request) {
         HttpSession session = request.getSession(false);
+        if (session != null) {
+            Object userValue = session.getAttribute("VANTIQ_USER_ID");
+            Object versionValue = session.getAttribute("VANTIQ_SESSION_VERSION");
+            if (userValue instanceof Number userNumber
+                    && versionValue instanceof Number storedVersion) {
+                var user = users.findById(userNumber.longValue()).orElse(null);
+                if (user == null
+                        || !"active".equals(user.getStatus())
+                        || storedVersion.intValue() != user.getSessionVersion()
+                        || (user.getOrganisation() != null
+                                && !"active".equals(user.getOrganisation().getStatus()))) {
+                    session.invalidate();
+                    throw new ResponseStatusException(
+                            HttpStatus.UNAUTHORIZED,
+                            "Your session has expired. Sign in again.");
+                }
+            }
+        }
         if (session != null) session.invalidate();
         SecurityContextHolder.clearContext();
     }
@@ -271,7 +334,8 @@ public class AuthService {
         }
 
         int updated = jdbcTemplate.update(
-                "UPDATE users SET status=?, updated_at=now() WHERE id=? AND organisation_id=?",
+                "UPDATE users SET status=?, session_version=session_version+1, updated_at=now() "
+                        + "WHERE id=? AND organisation_id=?",
                 request.status(), targetUserId, actorOrganisationId);
         if (updated != 1) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "account_not_found");
@@ -439,22 +503,47 @@ public class AuthService {
 
     private void recordFailure(String email, HttpServletRequest request) {
         String bucket = throttleBucket(email, request);
-        Integer failed = jdbcTemplate.queryForObject(
-                "INSERT INTO login_attempts(bucket_hash, failed_attempts, window_started_at, locked_until, updated_at) "
-                        + "VALUES (?, 1, now(), NULL, now()) "
-                        + "ON CONFLICT (bucket_hash) DO UPDATE SET "
-                        + "failed_attempts = CASE "
-                        + "WHEN login_attempts.updated_at < now() - interval '15 minutes' THEN 1 "
-                        + "WHEN login_attempts.locked_until IS NOT NULL AND login_attempts.locked_until > now() "
-                        + "THEN login_attempts.failed_attempts ELSE login_attempts.failed_attempts + 1 END, "
-                        + "locked_until = CASE "
-                        + "WHEN login_attempts.updated_at < now() - interval '15 minutes' THEN NULL "
-                        + "WHEN login_attempts.failed_attempts + 1 >= 5 THEN now() + interval '15 minutes' "
-                        + "ELSE login_attempts.locked_until END, "
-                        + "updated_at=now() "
-                        + "RETURNING failed_attempts",
-                Integer.class, bucket);
-        if (failed != null && failed >= 5) throw new LockedException("login_throttled");
+        java.sql.Timestamp now = java.sql.Timestamp.from(java.time.Instant.now());
+        java.sql.Timestamp windowCutoff = java.sql.Timestamp.from(
+                java.time.Instant.now().minus(java.time.Duration.ofMinutes(15)));
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT failed_attempts, window_started_at, locked_until "
+                        + "FROM login_attempts WHERE bucket_hash=?",
+                bucket);
+        int failed = 1;
+        java.sql.Timestamp lockedUntil = null;
+        if (!rows.isEmpty()) {
+            Map<String, Object> row = rows.get(0);
+            int existing = ((Number) row.get("failed_attempts")).intValue();
+            Object windowObject = row.get("window_started_at");
+            java.sql.Timestamp windowStarted = windowObject instanceof java.sql.Timestamp timestamp
+                    ? timestamp : null;
+            Object lockedObject = row.get("locked_until");
+            java.sql.Timestamp existingLocked = lockedObject instanceof java.sql.Timestamp timestamp
+                    ? timestamp : null;
+            if (windowStarted == null || windowStarted.before(windowCutoff)) {
+                failed = 1;
+            } else {
+                failed = existing + 1;
+            }
+            if (existingLocked != null && existingLocked.after(now)) {
+                lockedUntil = existingLocked;
+            }
+            if (failed >= 5) {
+                lockedUntil = java.sql.Timestamp.from(java.time.Instant.now().plus(java.time.Duration.ofMinutes(15)));
+            }
+            jdbcTemplate.update(
+                    "UPDATE login_attempts SET failed_attempts=?, window_started_at=?, "
+                            + "locked_until=?, updated_at=? WHERE bucket_hash=?",
+                    failed, windowStarted == null || windowStarted.before(windowCutoff) ? now : windowStarted,
+                    lockedUntil, now, bucket);
+        } else {
+            jdbcTemplate.update(
+                    "INSERT INTO login_attempts(bucket_hash,failed_attempts,window_started_at,"
+                            + "locked_until,updated_at) VALUES (?,1,?,NULL,?)",
+                    bucket, now, now);
+        }
+        if (failed >= 5) throw new LockedException("login_throttled");
     }
 
     private void clearThrottle(String email, HttpServletRequest request) {

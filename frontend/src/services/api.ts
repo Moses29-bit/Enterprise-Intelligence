@@ -285,6 +285,18 @@ export const moduleApi = {
     data(client.patch<ApiEnvelope<{ account: { id: number; status: string } }>>(`/auth/accounts/${userId}/status`, { status })),
   updateAccountRoles: (userId: number, roleIds: number[]) =>
     data(client.put<ApiEnvelope<{ assignment: { user_id: number; roles: string[] } }>>(`/auth/accounts/${userId}/roles`, { role_ids: roleIds })),
+  organisation: () =>
+    data(client.get<ApiEnvelope<{ organisation: Record<string, unknown> }>>('/admin/organisation')),
+  updateOrganisation: (payload: { name?: string; status?: 'active' | 'inactive' | 'suspended' }) =>
+    data(client.patch<ApiEnvelope<{ organisation: Record<string, unknown> }>>('/admin/organisation', payload)),
+  adminPermissions: () =>
+    data(client.get<ApiEnvelope<{ permissions: Array<{ id: number; code: string; description: string | null }> }>>('/admin/permissions')),
+  createAdminRole: (payload: { name: string; description?: string | null; permission_ids?: number[] }) =>
+    data(client.post<ApiEnvelope<{ role: { id: number; name: string; description: string } }>>('/admin/roles', payload)),
+  updateAdminRolePermissions: (roleId: number, permissionIds: number[]) =>
+    data(client.put<ApiEnvelope<{ role_id: number; permission_ids: number[] }>>(`/admin/roles/${roleId}/permissions`, {
+      permission_ids: permissionIds,
+    })),
   products: () => data(client.get<ApiEnvelope<{ products: ProductRecord[] }>>('/operations/products')),
   createProduct: (payload: NewProduct) =>
     data(client.post<ApiEnvelope<{ id: number; stock_level: number }>>('/operations/products', payload)),

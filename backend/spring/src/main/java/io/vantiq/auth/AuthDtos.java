@@ -19,19 +19,19 @@ public final class AuthDtos {
             @NotBlank @Size(max = 180) String organisation_name,
             @NotBlank @Size(max = 180) String name,
             @Email @NotBlank @Size(max = 254) String email,
-            @NotBlank @Size(min = 10, max = 128) String password
+            @NotBlank String password
     ) {}
 
     public record ChangePasswordRequest(
             @NotBlank String current_password,
-            @NotBlank @Size(min = 10, max = 128) String new_password
+            @NotBlank String new_password
     ) {}
 
     public record ForgotPasswordRequest(@Email @NotBlank String email) {}
 
     public record ResetPasswordRequest(
             @NotBlank @Size(min = 64, max = 64) String token,
-            @NotBlank @Size(min = 10, max = 128) String password
+            @NotBlank String password
     ) {}
 
     public record OrganisationSummary(Long id, String name, String slug, String status) {}
@@ -49,4 +49,19 @@ public final class AuthDtos {
     public record StatusRequest(@NotBlank String status) {}
 
     public record RolesRequest(@NotNull @Size(max = 10) List<Long> role_ids) {}
+
+    public record OrganisationUpdateRequest(
+            @Size(max = 180) String name,
+            @Size(max = 20) String status
+    ) {}
+
+    public record RoleCreateRequest(
+            @NotBlank @Size(max = 120) String name,
+            @Size(max = 255) String description,
+            @Size(max = 50) List<Long> permission_ids
+    ) {}
+
+    public record RolePermissionsRequest(
+            @NotNull @Size(max = 50) List<Long> permission_ids
+    ) {}
 }

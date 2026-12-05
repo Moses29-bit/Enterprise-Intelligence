@@ -61,9 +61,31 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> responseStatus(ResponseStatusException exception) {
         HttpStatus status = HttpStatus.resolve(exception.getStatusCode().value());
         if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
+        String reason = exception.getReason();
+        String code = status == HttpStatus.CONFLICT ? "conflict" : "request_error";
+        if (status == HttpStatus.UNPROCESSABLE_ENTITY && reason != null) {
+            if (reason.equals("validation_failed")
+                    || reason.equals("reset_token_invalid")
+                    || reason.equals("current_password_invalid")
+                    || reason.equals("password_policy")) {
+                code = reason;
+            } else if (reason.startsWith("Use a password")) {
+                code = "validation_failed";
+            }
+        } else if (status == HttpStatus.UNAUTHORIZED) {
+            code = "unauthenticated";
+        } else if (status == HttpStatus.FORBIDDEN) {
+            code = "forbidden";
+        } else if (status == HttpStatus.NOT_FOUND) {
+            code = "not_found";
+        } else if (status == HttpStatus.TOO_MANY_REQUESTS) {
+            code = "login_throttled";
+        } else if (status == HttpStatus.SERVICE_UNAVAILABLE) {
+            code = "mail_unavailable";
+        }
         return ResponseEntity.status(status).body(ApiResponse.error(
-                new ApiError(status == HttpStatus.CONFLICT ? "conflict" : "request_error",
-                        exception.getReason() == null ? "The request could not be completed." : exception.getReason(),
+                new ApiError(code,
+                        reason == null ? "The request could not be completed." : reason,
                         null, null)));
     }
 

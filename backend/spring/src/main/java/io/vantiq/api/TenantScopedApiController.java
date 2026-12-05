@@ -78,8 +78,14 @@ public class TenantScopedApiController {
     public ApiResponse<Map<String, Object>> products(HttpServletRequest request) {
         Long organisationId = requireTenant(request, "operations.read");
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id,name,sku,unit_cost,selling_price,stock_level,reorder_level,branch_id,category_id "
-                        + "FROM products WHERE organisation_id=? ORDER BY id",
+                "SELECT p.id,p.name,p.sku,p.unit_cost,p.selling_price,p.stock_level,p.reorder_level,"
+                        + "p.branch_id,p.category_id,p.description,p.unit_of_measure,p.tax_rate,p.status,"
+                        + "b.name AS branch_name,pc.name AS category_name "
+                        + "FROM products p "
+                        + "LEFT JOIN branches b ON b.id=p.branch_id AND b.organisation_id=p.organisation_id "
+                        + "LEFT JOIN product_categories pc ON pc.id=p.category_id "
+                        + "AND pc.organisation_id=p.organisation_id "
+                        + "WHERE p.organisation_id=? ORDER BY p.name",
                 organisationId);
         return ApiResponse.ok(Map.of("products", rows.stream()
                 .map(TenantScopedApiController::lowerCaseKeys)
@@ -103,13 +109,33 @@ public class TenantScopedApiController {
         Long categoryId = optionalPositiveId(input, "category_id");
         validateOptionalTenantReference("branches", organisationId, branchId);
         validateOptionalTenantReference("product_categories", organisationId, categoryId);
+        Integer skuCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM products WHERE organisation_id=? AND LOWER(sku)=LOWER(?)",
+                Integer.class, organisationId, sku);
+        if (skuCount != null && skuCount > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "duplicate_sku");
+        }
+        if (reorderLevel < 0 || reorderLevel > 100000000) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "reorder_level");
+        }
+        String status = input.containsKey("status") ? requiredText(input, "status", 20) : "active";
+        if (!List.of("active", "inactive").contains(status)) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "invalid_status");
+        }
+        String description = input.containsKey("description")
+                ? optionalText(input, "description", 4000) : null;
+        String unitOfMeasure = input.containsKey("unit_of_measure")
+                ? optionalText(input, "unit_of_measure", 40) : null;
+        BigDecimal taxRate = input.containsKey("tax_rate")
+                ? requiredTaxRate(input) : BigDecimal.ZERO;
 
         Long id = insertAndGetId(
                 "INSERT INTO products(organisation_id,branch_id,category_id,name,sku,unit_cost,"
-                        + "selling_price,stock_level,reorder_level,created_by,created_at,updated_at)"
-                        + " VALUES (?,?,?,?,?,?,?,?,?,?,now(),now())",
+                        + "selling_price,stock_level,reorder_level,description,unit_of_measure,tax_rate,status,"
+                        + "created_by)"
+                        + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 organisationId, branchId, categoryId, name, sku, unitCost,
-                sellingPrice, 0, reorderLevel, userId);
+                sellingPrice, 0, reorderLevel, description, unitOfMeasure, taxRate, status, userId);
         return ApiResponse.ok(Map.of("product",
                 Map.of("id", id, "name", name, "sku", sku, "unit_cost", unitCost,
                         "selling_price", sellingPrice, "stock_level", 0)));
@@ -135,29 +161,84 @@ public class TenantScopedApiController {
         if (!"adjustment".equals(movementType) && quantity < 1) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "quantity");
         }
-        Map<String, Object> product = tenantRow("products", organisationId, productId);
+        Map<String, Object> product;
+        try {
+            product = jdbcTemplate.queryForMap(
+                    "SELECT id,stock_level,unit_cost,branch_id,reorder_level "
+                            + "FROM products WHERE id=? AND organisation_id=? FOR UPDATE",
+                    productId, organisationId);
+        } catch (org.springframework.dao.EmptyResultDataAccessException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "product_not_found");
+        }
         int stock = ((Number) product.get("stock_level")).intValue();
-        int nextStock = "adjustment".equals(movementType)
-                ? stock + quantity
-                : stock + quantity;
-        if ("return".equals(movementType)) nextStock = stock + quantity;
+        int delta = "adjustment".equals(movementType) ? quantity : quantity;
+        int nextStock = stock + delta;
         if (nextStock < 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "insufficient_stock");
         }
-
-        jdbcTemplate.update("UPDATE products SET stock_level=?, updated_at=now() "
-                        + "WHERE id=? AND organisation_id=?",
-                nextStock, productId, organisationId);
+        BigDecimal existingUnitCost = product.get("unit_cost") instanceof BigDecimal unitCost
+                ? unitCost : new BigDecimal(product.get("unit_cost").toString());
+        BigDecimal movementCost = input.get("unit_cost") == null
+                ? existingUnitCost : requiredMoney(input, "unit_cost", false);
+        BigDecimal nextUnitCost = existingUnitCost;
+        if ("receipt".equals(movementType) && nextStock > 0) {
+            nextUnitCost = existingUnitCost.multiply(BigDecimal.valueOf(stock))
+                    .add(movementCost.multiply(BigDecimal.valueOf(quantity)))
+                    .divide(BigDecimal.valueOf(nextStock), 2, java.math.RoundingMode.HALF_UP);
+        }
+        int updated = jdbcTemplate.update(
+                "UPDATE products SET stock_level=stock_level+?,unit_cost=?,updated_at=now() "
+                        + "WHERE id=? AND organisation_id=? AND stock_level+?>=0",
+                delta, nextUnitCost, productId, organisationId, delta);
+        if (updated != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "stock_update_conflict");
+        }
+        Long branchId = optionalPositiveId(input, "branch_id");
+        if (branchId == null && product.get("branch_id") != null) {
+            branchId = ((Number) product.get("branch_id")).longValue();
+        }
+        if (branchId != null) {
+            validateOptionalTenantReference("branches", organisationId, branchId);
+            Integer balanceCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM inventory_balances "
+                            + "WHERE organisation_id=? AND product_id=? AND branch_id=?",
+                    Integer.class, organisationId, productId, branchId);
+            if (balanceCount != null && balanceCount > 0) {
+                int balanceUpdated = jdbcTemplate.update(
+                        "UPDATE inventory_balances SET stock_level=stock_level+?,"
+                                + "reorder_level=(SELECT reorder_level FROM products WHERE id=?),"
+                                + "updated_by=?,updated_at=now() "
+                                + "WHERE organisation_id=? AND product_id=? AND branch_id=? "
+                                + "AND stock_level+?>=0",
+                        delta, productId, userId, organisationId, productId, branchId, delta);
+                if (balanceUpdated != 1) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "insufficient_stock");
+                }
+            } else {
+                if (stock + delta < 0) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "insufficient_stock");
+                }
+                jdbcTemplate.update(
+                        "INSERT INTO inventory_balances(organisation_id,product_id,branch_id,"
+                                + "stock_level,opening_stock,reorder_level,updated_by,created_at,updated_at)"
+                                + " VALUES (?,?,?,?,?,?,?,now(),now())",
+                        organisationId, productId, branchId, nextStock,
+                        "adjustment".equals(movementType) ? 0 : delta,
+                        ((Number) product.get("reorder_level")).intValue(),
+                        userId);
+            }
+        }
         jdbcTemplate.update(
                 "INSERT INTO stock_movements(organisation_id,product_id,branch_id,movement_type,"
-                        + "quantity,unit_cost,notes,created_at)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, now())",
+                        + "quantity,unit_cost,reference_type,notes,created_by,created_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?, now())",
                 organisationId, productId,
-                optionalPositiveId(input, "branch_id"),
+                branchId,
                 movementType,
-                "adjustment".equals(movementType) ? quantity : quantity,
-                input.get("unit_cost") == null ? null : requiredMoney(input, "unit_cost", false),
-                input.get("notes"));
+                delta,
+                movementCost,
+                input.get("notes"),
+                userId);
         jdbcTemplate.update(
                 "INSERT INTO audit_logs(organisation_id,user_id,action_type,entity_name,created_at)"
                         + " VALUES (?,?,'stock.movement','product',now())",
@@ -402,6 +483,47 @@ public class TenantScopedApiController {
                 Map.of("id", id, "name", name, "code", code)));
     }
 
+    @PatchMapping("/admin/branches/{id}")
+    @Transactional
+    public ApiResponse<Map<String, Object>> updateBranch(
+            @PathVariable("id") Long branchId,
+            @RequestBody Map<String, Object> input,
+            HttpServletRequest request
+    ) {
+        Long organisationId = requireTenant(request, "users.manage");
+        String name = input.containsKey("name") ? requiredText(input, "name", 160) : null;
+        String code = input.containsKey("code")
+                ? requiredText(input, "code", 30).toLowerCase(java.util.Locale.ROOT)
+                : null;
+        if (name == null && code == null) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+        }
+        int updated = 0;
+        if (name != null && code != null) {
+            updated = jdbcTemplate.update(
+                    "UPDATE branches SET name=?, code=?, updated_at=now() "
+                            + "WHERE id=? AND organisation_id=?",
+                    name, code, branchId, organisationId);
+        } else if (name != null) {
+            updated = jdbcTemplate.update(
+                    "UPDATE branches SET name=?, updated_at=now() "
+                            + "WHERE id=? AND organisation_id=?",
+                    name, branchId, organisationId);
+        } else {
+            updated = jdbcTemplate.update(
+                    "UPDATE branches SET code=?, updated_at=now() "
+                            + "WHERE id=? AND organisation_id=?",
+                    code, branchId, organisationId);
+        }
+        if (updated != 1) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "branch_not_found");
+        }
+        Map<String, Object> branch = jdbcTemplate.queryForMap(
+                "SELECT id,name,code,updated_at FROM branches WHERE id=? AND organisation_id=?",
+                branchId, organisationId);
+        return ApiResponse.ok(Map.of("branch", branch));
+    }
+
     @GetMapping("/admin/departments")
     public ApiResponse<Map<String, Object>> adminDepartments(HttpServletRequest request) {
         Long organisationId = requireTenant(request, "users.manage");
@@ -430,6 +552,57 @@ public class TenantScopedApiController {
                 organisationId, branchId, name, code, userId);
         return ApiResponse.ok(Map.of("department",
                 Map.of("id", id, "name", name, "code", code)));
+    }
+
+    @PatchMapping("/admin/departments/{id}")
+    @Transactional
+    public ApiResponse<Map<String, Object>> updateDepartment(
+            @PathVariable("id") Long departmentId,
+            @RequestBody Map<String, Object> input,
+            HttpServletRequest request
+    ) {
+        Long organisationId = requireTenant(request, "users.manage");
+        String name = input.containsKey("name") ? requiredText(input, "name", 120) : null;
+        String code = input.containsKey("code")
+                ? requiredText(input, "code", 30).toLowerCase(java.util.Locale.ROOT)
+                : null;
+        Long branchId = input.containsKey("branch_id")
+                ? optionalPositiveId(input, "branch_id")
+                : null;
+        if (name == null && code == null && !input.containsKey("branch_id")) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+        }
+        if (input.containsKey("branch_id")) {
+            validateOptionalTenantReference("branches", organisationId, branchId);
+        }
+        Map<String, Object> existing;
+        try {
+            existing = jdbcTemplate.queryForMap(
+                    "SELECT id,name,code,branch_id FROM departments "
+                            + "WHERE id=? AND organisation_id=?",
+                    departmentId, organisationId);
+        } catch (org.springframework.dao.EmptyResultDataAccessException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "department_not_found");
+        }
+        String nextName = name == null ? existing.get("name").toString() : name;
+        String nextCode = code == null ? existing.get("code").toString() : code;
+        Long nextBranchId = input.containsKey("branch_id")
+                ? branchId
+                : existing.get("branch_id") == null
+                        ? null
+                        : ((Number) existing.get("branch_id")).longValue();
+        int updated = jdbcTemplate.update(
+                "UPDATE departments SET name=?,code=?,branch_id=?,updated_at=now() "
+                        + "WHERE id=? AND organisation_id=?",
+                nextName, nextCode, nextBranchId, departmentId, organisationId);
+        if (updated != 1) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "department_not_found");
+        }
+        Map<String, Object> department = jdbcTemplate.queryForMap(
+                "SELECT id,name,code,branch_id,updated_at "
+                        + "FROM departments WHERE id=? AND organisation_id=?",
+                departmentId, organisationId);
+        return ApiResponse.ok(Map.of("department", department));
     }
 
     @GetMapping("/admin/roles")
@@ -530,6 +703,30 @@ public class TenantScopedApiController {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
         }
         return text.trim();
+    }
+
+    private static String optionalText(Map<String, Object> input, String field, int max) {
+        if (!input.containsKey(field) || input.get(field) == null) return null;
+        Object value = input.get(field);
+        if (!(value instanceof String text) || text.trim().length() > max) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "validation_failed");
+        }
+        return text.trim().isEmpty() ? null : text.trim();
+    }
+
+    private static BigDecimal requiredTaxRate(Map<String, Object> input) {
+        Object value = input.get("tax_rate");
+        if (value instanceof Number number) value = number.toString();
+        if (!(value instanceof String text)
+                || !text.matches("(?:0|[1-9]\\d*)(?:\\.\\d{1,4})?")) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "tax_rate");
+        }
+        BigDecimal rate = new BigDecimal(text);
+        if (rate.compareTo(BigDecimal.ZERO) < 0
+                || rate.compareTo(new BigDecimal("100")) > 0) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "tax_rate");
+        }
+        return rate;
     }
 
     private static BigDecimal requiredMoney(Map<String, Object> input, String field, boolean positive) {

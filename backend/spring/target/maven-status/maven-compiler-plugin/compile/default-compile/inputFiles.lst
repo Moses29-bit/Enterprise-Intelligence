@@ -1,12 +1,17 @@
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\api\EventOutboxController.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\api\MasterDataController.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\api\OrganisationAdminController.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\api\TenantScopedApiController.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\AuthController.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\AuthDtos.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\AuthService.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\Organisation.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\OrganisationRepository.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\PasswordPolicy.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\PasswordResetDelivery.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\Permission.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\Role.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\SmtpPasswordResetDelivery.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\User.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\auth\UserRepository.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\common\ApiError.java
@@ -16,5 +21,6 @@ C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\j
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\exception\GlobalExceptionHandler.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\migration\VantiqDataMigrator.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\security\LegacyPhpPasswordEncoder.java
+C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\security\SessionValidationFilter.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\security\TenantAccessGuard.java
 C:\Users\USER\OneDrive\Desktop\Enterprise Intelligence\backend\spring\src\main\java\io\vantiq\VantiqApplication.java

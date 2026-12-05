@@ -113,7 +113,7 @@ public class AuthController {
             @Valid @RequestBody AuthDtos.ResetPasswordRequest request,
             HttpServletRequest httpRequest
     ) {
-        authService.resetPassword(request);
+        authService.resetPassword(request, httpRequest);
         CsrfToken token = csrfTokenRepository.loadToken(httpRequest);
         if (token == null) token = csrfTokenRepository.generateToken(httpRequest);
         csrfTokenRepository.saveToken(token, httpRequest, null);
